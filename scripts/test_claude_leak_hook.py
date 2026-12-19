@@ -424,6 +424,111 @@ def fixtures(sb):
     check("a $(...) the hook cannot close", sb.hook(
         'gh pr create --title $(echo "fix (wip") --body-file dirty.md'), "deny", "does not close")
 
+    # --- The repository a gh write is addressed to is not matched (#153) --------
+    # R is a repository whose name holds a listed value. GitHub already has that
+    # name, so an address publishes nothing. Anywhere else it is text.
+    R = f"o/{A}"
+    address_allowed = [
+        ("api endpoint, a field", f"gh api repos/{R}/issues/1/comments -f body=fine"),
+        ("api endpoint, a body file", f"gh api repos/{R}/pulls -f title=t -F body=@clean.md"),
+        ("api endpoint with a leading /", f"gh api /repos/{R}/issues --input clean.md"),
+        ("api endpoint that is the repository", f"gh api -X PATCH repos/{R} -f description=fine"),
+        ("api endpoint with a query string", f"gh api -X POST 'repos/{R}?x=y'"),
+        ("api endpoint with an unquoted query string", f"gh api -X POST repos/{R}/issues?x=y"),
+        ("api endpoint, value in the owner", f"gh api repos/{A}/r/issues -f title=t"),
+        ("api endpoint, value in upper case", f"gh api repos/{R.upper()}/issues -f title=t"),
+        ("api endpoint after options with values",
+         f"gh api --method POST -H 'Accept: x' -f body=fine repos/{R}/issues/1/comments"),
+        ("api endpoint after attached values and switches",
+         f"gh api -XPOST --field=body=fine --paginate -i repos/{R}/issues/1/comments"),
+        ("api endpoint with a variable after the repository",
+         f'gh api "repos/{R}/issues/$N/comments" -f body=fine'),
+        ("api endpoint inside $(...)", f'url="$(gh api repos/{R}/pulls -f title=t --jq .url)"'),
+        ("api endpoint inside bash -c", f"bash -c 'gh api repos/{R}/issues -f title=t'"),
+        ("pr create -R", f"gh pr create -R {R} --title t --body-file clean.md"),
+        ("pr create --repo, last", f"gh pr create --title t --body-file clean.md --repo {R}"),
+        ("issue create --repo=", f"gh issue create --repo={R} --title t --body fine"),
+        ("issue comment, attached -R", f"gh issue comment 1 -R{R} --body fine"),
+        ("issue comment -R=", f"gh issue comment 1 -R={R} --body fine"),
+        ("-R between group and verb", f"gh pr -R {R} comment 1 --body fine"),
+        ("--repo= between group and verb", f"gh issue --repo={R} edit 1 --body fine"),
+        ("-R after a switch", f"gh pr create --draft -R {R} --title t --body fine"),
+        ("-R after --body-file -", f"gh pr comment 1 --body-file - -R {R} < clean.md"),
+        ("pr review -R", f"gh pr review 1 -R {R} --comment -b fine"),
+        ("issue close -R with --comment", f"gh issue close 1 -R {R} --comment done"),
+        ("release create -R", f"gh release create v1 -R {R} --notes fine"),
+        ("-R with a host", f"gh issue comment 1 -R github.com/{R} --body fine"),
+    ]
+    for name, command in address_allowed:
+        check(f"address: {name}", sb.hook(command), "allow")
+    api, pr = f"gh api repos/{R}", f"gh pr create -R {R}"
+    address_denied = [
+        # The value in what is sent, beside an address that holds it too.
+        ("value in an api title", f"{api}/pulls -f 'title=see {A}'"),
+        ("value in an api -F field", f"{api}/issues/1/comments -F body={A}"),
+        ("value in an api body file", f"{api}/issues/1/comments -F body=@dirty.md"),
+        ("value in an api --input file", f"{api}/issues --input dirty.md"),
+        ("value in a field that reads as an endpoint", f"{api}/issues -f body=repos/{R}/issues"),
+        ("value in the rest of the endpoint", f"{api}/contents/{A}.md -X PUT --input clean.md"),
+        ("value in a branch name in the endpoint", f"{api}/git/refs/heads/{A} -X DELETE"),
+        ("value in the query string", f"{api}/issues/1?x={A} -X PATCH"),
+        ("value in the query string, right after the repository", f"gh api 'repos/{R}?x={A}' -X PATCH"),
+        ("value in a header", f"{api}/issues -H 'X-A: {A}' -f title=t"),
+        ("value in --title", f"{pr} --title {A} --body fine"),
+        ("value in --body that reads as an address", f"{pr} --title t --body {R}"),
+        ("value in the body file", f"{pr} --title t --body-file dirty.md"),
+        ("value in a heredoc body", f"{pr} --title t --body-file - <<'EOF'\nsee {R}\nEOF"),
+        ("value in a label", f"{pr} --title t --body fine --label {A}"),
+        ("value in issue close --comment", f"gh issue close 1 -R {R} --comment {A}"),
+        ("value in a comment in the command", f"{pr} --title t --body fine # {A}"),
+        ("value in a second command", f"{api}/issues -f title=t && echo {A}"),
+        ("value in a second command's body", f"{pr} --title t --body fine; gh pr comment 1 --body {A}"),
+        ("value in a command that isn't a write", f"{pr} --title t --body fine; gh pr view 1 -R {R}"),
+        # Creating or renaming a repository publishes its name.
+        ("value in a new repository's name", f"gh api user/repos -f name={A}"),
+        ("value in a new name under an organization", f"gh api orgs/o/repos -f name={A}"),
+        ("value in a name made from a template", f"{api}/generate -f name={A}"),
+        ("value in a repository's new name", f"{api} -X PATCH -f name={A}"),
+        # What reads as an address is an option's value, so it is sent.
+        ("--repo= as the value of --body", f"gh pr comment 1 --body --repo={R}"),
+        ("-R as the value of --body", f"gh release create v1 --notes -R {R}"),
+        ("-R as the value of -b", f"gh pr comment 1 -b -R{R}"),
+        ("--repo= after an option cluster", f"gh pr create -t t -db --repo={R}"),
+        ("--repo= after an option the hook doesn't know", f"gh pr comment 1 --note --repo={R}"),
+        ("an endpoint after an option the hook doesn't know",
+         f"gh api --note repos/{R}/x repos/o/r/issues -f title=t"),
+        ("an endpoint as a field", f"gh api repos/o/r/issues -f 'repos/{R}?x=y'"),
+        ("an endpoint after -f, before the real one", f"gh api -f 'repos/{R}?x=y' repos/o/r/issues"),
+        ("a second endpoint", f"gh api repos/o/r/issues repos/{R}/issues -f title=t"),
+        ("-R after --, where it is a file name", f"gh release create v1 --notes fine -- x -R {R}"),
+        # The shell can leave the option before the address waiting for a value.
+        ("--repo= after an empty variable", f"X=; gh pr comment 1 --body $X --repo={R}"),
+        ("--repo= after an empty $(...)", f"gh pr comment 1 --body $(true) --repo={R}"),
+        ("--repo= after a brace group", f"gh pr comment 1 {{--title,x,--body}} --repo={R}"),
+        ("an endpoint after a brace group", f"gh api {{-X,POST,-f}} 'repos/{R}?x=y' repos/o/r --input clean.md"),
+        ("--repo= after {fd}<", f"gh pr comment 1 --body {{fd}}< clean.md --repo={R}"),
+        ("--repo= after 3<", f"gh pr comment 1 --body 3< clean.md --repo={R}"),
+        ("--repo= after a carriage return, which the shell keeps in the word",
+         f"gh pr comment 1 --body x\r--repo={R}"),
+        # An address that is not a plain <owner>/<repo>.
+        ("value in the host", f"gh issue comment 1 -R {A}.example/o/r --body fine"),
+        ("-R with four parts", f"gh issue comment 1 -R h/x/{R} --body fine"),
+        ("-R with a URL", f"gh issue comment 1 -R https://github.com/{R} --body fine"),
+        ("an endpoint as a URL", f"gh api https://api.github.com/repos/{R}/issues -f title=t"),
+        ("an endpoint with //", f"gh api //repos/{R}/issues -f title=t"),
+        ("an endpoint with no repository name", f"gh api repos/{A} -f title=t"),
+        ("an endpoint whose repository is ..", f"gh api repos/{A}/../x -f title=t"),
+        ("an endpoint with an encoded name", f"gh api repos/{R}%20x/issues -f title=t"),
+        ("an endpoint with a space in the name", f"gh api 'repos/{R} x/issues' -f title=t"),
+        ("an endpoint built from a variable", f'gh api "repos/$O/{A}/issues" -f title=t'),
+        ("an endpoint that isn't under repos/", f"gh api orgs/{R}/x -f title=t"),
+        # Commands that are matched whole.
+        ("an unbalanced quote", f'{pr} --title "t'),
+        ("$'...' quoting", f"{pr} --title $'t'"),
+    ]
+    for name, command in address_denied:
+        check(f"address: {name}", sb.hook(command), "deny", "matches private value list line", {3})
+
     # --- Directory changes the hook follows, and says when it can't (R7) ----------
     P = sb.root / "pushed"
     P.mkdir()
