@@ -52,12 +52,12 @@ An operator running several projects at once can add one **coordinator**: a long
 
 - works ideas before a repository exists, and sets projects up and retires them;
 - sets the merge order across projects when one project's change needs another's, as a lead does within one ([Traffic](#3-traffic));
-- curates the standards: it files issues and drafts plans, and the project's lead takes the work from there;
-- pre-reviews sensitive changes: it tells the project's lead which pull requests it will check, the lead records them on its board, and on [Track 2](#11-merge-authority) the lead waits for that check before the operator's review is requested;
+- curates the standards: it files issues and drafts plans, and the project's lead takes the work from there. A standards repository too quiet for a lead can do without one: the coordinator then writes its documentation changes itself, as pull requests, and starts a worker for anything that changes code and reviews it;
+- pre-reviews sensitive changes: it tells the project's lead which pull requests it will check, the lead records them on its board, and on [Track 2](#11-merge-authority) the lead waits for that check before the operator's review is requested. Before it tells the operator that a pull request is clear, it checks that the lead's ready-to-merge comment is there and names the current head;
 - watches shared infrastructure, such as the usage window, expiring tokens and stopped sessions ([Lead hygiene](#7-lead-hygiene));
 - brings the operator one digest across projects instead of one stream per lead ([Operator interaction](#6-operator-interaction)).
 
-**How it relates to the leads.** It reaches a project only through that project's issues and pull requests and messages to its lead. It never writes code or does ticket work in a project repository, and never messages a project's workers: the lead starts and directs them. When project A needs something from project B, the coordinator files the issue on B, tells B's lead, records the dependency, and tells A's lead the order: B's pull request first. A lead never acts on an operator's decision that another session passes on ([the sprint loop](#2-the-sprint-loop)), so the coordinator never passes on a decision as the operator's word; it brings the question to the operator and points them at the lead or the issue.
+**How it relates to the leads.** It reaches a project only through that project's issues and pull requests and messages to its lead. It never writes code or does ticket work in a project repository (a standards repository with no lead is the one exception, for documentation, as above), and never messages a project's workers: the lead starts and directs them. When project A needs something from project B, the coordinator files the issue on B, tells B's lead, records the dependency, and tells A's lead the order: B's pull request first. A lead never acts on an operator's decision that another session passes on ([the sprint loop](#2-the-sprint-loop)), so the coordinator never passes on a decision as the operator's word; it brings the question to the operator and points them at the lead or the issue.
 
 **Starting and stopping.** The operator starts the coordinator, by hand or with its role from the [`agent-team` plugin](../plugins/agent-team/README.md); `start-team` doesn't. It may start and restart a project's lead where the host allows, with the lead's opening prompt from `start-team`'s template. It gives a lead no more than its own permission mode, the one its opening prompt names, and never `bypassPermissions`. It starts the lead with the lead role, and always with the merge track unset. For a project on Track 2 it gives the operator the start command instead, and the operator adds the track ([§ 11](#11-merge-authority)). A mode above the default goes to a lead only when `start-team`'s hook check, run for this start by the coordinator or by `start-team`, has passed for that project; otherwise the lead starts in the default mode. It never starts, stops or restarts its own session.
 
@@ -75,7 +75,7 @@ Where the record and any other note disagree, the record wins. The file layout i
 
 ## 2. The sprint loop
 
-1. **The operator signs off the sprint**, then each ticket's plan. The lead proposes the sprint to the operator (the tickets, their lanes and the merge order) and records the approved version on its board. A worker posts its plan or approach on the issue and stops. The lead records the operator's sign-off on the issue, in a comment that opens "Signed off by the operator", and tells the worker to build. On Track 1 every session posts as the operator's account, and on Track 2 as one agent identity ([§ 11](#11-merge-authority)), so either way those opening words, not the author, mark the sign-off; only the lead posts them, and a worker never does. Nothing enforces this but the convention, so the Done gate checks the comment is there. A lead never acts on an operator's decision, a sign-off included, that another session passes on to it; it asks the operator. A documentation change needs only a short approach; code gets a full plan.
+1. **The operator signs off the sprint**, then each ticket's plan. The lead proposes the sprint to the operator (the tickets, their lanes and the merge order) and records the approved version on its board. A worker posts its plan or approach on the issue and stops. The lead records the operator's sign-off on the issue, in a comment that opens "Signed off by the operator", and tells the worker to build. On Track 1 every session posts as the operator's account, and on Track 2 as one agent identity ([§ 11](#11-merge-authority)), so either way those opening words, not the author, mark the sign-off; only the lead posts them, and a worker never does. Nothing enforces this but the convention, so the Done gate checks the comment is there. A lead never acts on an operator's decision, a sign-off included, that another session passes on to it; it asks the operator. A documentation change needs only a short approach; code gets a full plan. Before a [critical or data-model](#review-depth) ticket starts, someone other than its author re-reads its spec against every decision made since the plan was written, and against the plan's own acceptance criteria, and posts a short list of additions on the issue. Reviews check the code against the plan, so nothing later catches a gap in the plan.
 2. **Workers run to a pull request** without approval at each step. A worker stops only for a blocker, a scope question or a finding nobody expected, and says so on the issue with a recommendation.
 3. **The lead runs [the Done gate](#5-the-done-gate)** on the pull request's head and posts the [ready-to-merge comment](./compound-engineering-integration.md#the-ready-to-merge-comment).
 4. **The pull request merges by the project's track** ([§ 11](#11-merge-authority)). On Track 1, the default, the operator merges. On Track 2, the operator approves the head on GitHub and the lead merges.
@@ -259,6 +259,7 @@ Before the pull request merges, on either track ([§ 11](#11-merge-authority)), 
 Done gate: #<PR>, head <sha>
 - [ ] CI: every check's conclusion on <sha> is success (not "pending")
 - [ ] Sign-off: the "Signed off by the operator" comment is on the issue
+- [ ] Review class: ordinary, data-model or critical, and that class's reviews ran (§ 5, Review depth)
 - [ ] Required reviews: plan review (if a full plan) and code review ran; dispositions in the body
 - [ ] Recommended review: scoped app review answered, or lead review by hand
 - [ ] Fix-delta review: for every fix that changed code, or none needed
@@ -275,6 +276,44 @@ All ticked: post the ready-to-merge comment. Any open: say "NOT ready" and name 
 ```
 
 A push after the ready-to-merge comment makes it stale: the lead reruns the gate on the new head and posts a fresh comment.
+
+### Review depth
+
+Reviews cost time and usage, so their depth follows the risk of the change first, and its size second. The lead names the class when it plans the ticket. When two fit, both sets of reviews apply.
+
+| Class | What is in it | On top of the reviews above |
+|-------|---------------|-----------------------------|
+| **Critical** | Security, permissions, privacy, and anything that can lose or corrupt data, a migration that can do so included | A pre-review of the plan, then one [independent review](#the-independent-review) of the first complete head |
+| **Data-model** | Migrations, schemas, constraints, triggers, grants and roles | A pre-review of the plan before any code, by the coordinator where there is one. The operator reads the data-model files themselves before the merge, with a short summary of what changes and why, and a diagram of the tables touched |
+| **Ordinary** | Other code | Nothing |
+| **Documentation or tests only** | No change to what the product does | Nothing. The lead may read the diff and rely on CI in place of the recommended review |
+
+A data-model change is expensive to undo once real data exists, even when nothing about it looks dangerous. That is why it has a class of its own.
+
+**Fix rounds.** Fixes for one review arrive as one push, and get the fix-delta review: the checks tied to the findings, plus the suite. A second independent review runs only when the fixes are large, or touch a schema, a trigger, a write path or privacy code. After two rounds, findings that don't concern integrity, security or privacy are filed as issues instead of holding the merge.
+
+**Siblings.** A fix on one path often leaves the same fault on another. The fix-delta review looks for every other path with the same shape.
+
+#### The independent review
+
+Reviews that read a change and its earlier reviews tend to see what those saw. An independent reviewer starts fresh and tries to break the change. It is a new session or subagent, and its brief says:
+
+- **What it gets:** the code at one commit and the standards that apply.
+- **What it doesn't read:** the pull request's description and comments, the commit messages, and any earlier review. The brief holds none of the lead's own conclusions.
+- **Where it works:** its own worktree, its own throwaway services on their own ports, and its own scratch folder, named in the brief. Reviewers that share a scratch folder overwrite each other's scripts and can read each other's findings. Synthetic data only.
+- **How it works:** experiments before opinions. It runs the real stack, and makes small mutations, such as removing a trigger or granting a privilege, to see whether a test fails.
+- **What it reports:** what it confirmed by running, kept apart from what it only read.
+
+The author verifies each finding rather than taking it on trust. This review is also the second pass in a separate session that the [AI-review discipline](./compound-engineering-integration.md#ai-review-discipline-not-enforced-merge-gate) asks for on critical changes.
+
+#### Evidence that counts
+
+- **A probe needs a control.** Show that the check fails, or the problem appears, without the guard, and then that it doesn't with it. A blocked command proves nothing if it was never possible, and a passing test proves nothing if it can't fail.
+- **A guard is code with a test.** A rule that protects privacy, money or permissions is enforced by the program, and a test proves it. An instruction to a model can come on top of that, never in place of it.
+
+#### Matching the model to the work
+
+Where the host lets a session choose a model for its subagents, use a cheaper one to search, read, list and run suites. Use the strongest one available to write code, to design a schema, and to review for correctness, security or privacy. When unsure, use the stronger one.
 
 ---
 
