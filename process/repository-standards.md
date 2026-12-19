@@ -290,10 +290,12 @@ Anything the hook isn't sure is the address is matched, so a listed value there 
 
 - a name that isn't a plain `<owner>/<repo>`, or an endpoint written as a full URL;
 - an address right after an option that may take it as its value, as in `--body --repo=o/r`. The hook knows the common options that take no value, such as `--draft` and `--paginate`; after any other option, or a cluster such as `-dw`, the address counts as text;
-- an address after a word the shell builds (one holding a `$` or a backtick, a glob or a brace group) or after `--`, and any address in a command that holds a carriage return;
+- any address, when an option other than a plain `-R` or `--repo` comes before the subcommand, as in `gh pr -d create -R o/r`;
+- an address after a word the shell may build (one holding a `$`, a backtick or a `{`, or a glob) or after `--`, and any address in a command that holds a carriage return;
+- any address inside backticks or in a script another program runs, such as `bash -c`, `eval`, `env -S` or `watch`. One inside `$(...)` is left out as usual;
 - the same name anywhere else: a title, body, field or file, a pull request URL, a `GH_REPO=` prefix, or another command on the line, one that only reads included.
 
-If a clean post is denied, put the address first: `gh pr create -R o/r …`, `gh api repos/o/r/… …`.
+If a clean post is denied, run `gh` by itself and put the address first: `gh pr create -R o/r …`, `gh api repos/o/r/… …`.
 
 It reads the global list only, `git config --global leakgate.values`. The text goes to GitHub, not into the clone, and `gh -R` can target any repository, so a clone's `--local` setting, `none` included, does not apply. With no global list declared, or `none`, it allows outbound commands and says value rules were skipped. With a declared list that is missing, unreadable or empty, or that holds a line the wrapper would reject, it denies outbound commands until the list is fixed. It reads the list exactly as the wrapper does, and `scripts/test_claude_leak_hook.py` runs both over the same lists.
 

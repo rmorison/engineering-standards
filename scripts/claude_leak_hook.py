@@ -624,7 +624,7 @@ def parse(text, cwd):
     return found.commands, found.words
 
 
-def parse_command(text, cwd, depth=0, found=None):
+def parse_command(text, cwd, depth=0, found=None, plain=True):
     """Returns a Parsed for a command string, descending into $(...), sh -c and eval.
 
     Words that only name a file or a directory are left out of found.words: the
@@ -632,8 +632,16 @@ def parse_command(text, cwd, depth=0, found=None):
     targets, which simple_commands() keeps apart. So is the repository a gh write is
     addressed to (gh_address()), and so are scripts this parses on their own, whose
     words are added from that parse. Everything else is matched.
+
+    The address is left out only where this reads the text as the shell does: in the
+    command itself, and in a $(...) in it (plain). It stays matched in backticks,
+    whose backslashes the shell reads first; in a script another program runs (a
+    shell's -c, eval, env -S, watch), where a word may be a body rather than a
+    script; and in text with a carriage return, where tokenize() splits words and
+    the shell does not.
     """
     found = found if found is not None else Parsed()
+    plain = plain and "\r" not in text
     text, bodies = strip_heredocs(text, found.heredocs)
     text, comments = strip_comments_and_continuations(text)
     found.stripped += bodies + comments
@@ -649,8 +657,8 @@ def parse_command(text, cwd, depth=0, found=None):
     if depth < MAX_DEPTH:
         spans = substitutions(text)
         found.unclosed = found.unclosed or not all(span[4] for span in spans)
-        for _, _, script, _, _ in spans:
-            parse_command(script, cwd, depth + 1, found)
+        for start, _, script, _, _ in spans:
+            parse_command(script, cwd, depth + 1, found, plain and text.startswith("$(", start))
         for start, end, _, quoted, _ in reversed(spans):
             cut = text[start] + "(...)" if text[start] in "<>" else "$()"
             cut = cut if quoted else f'"{cut}"'  # unquoted, the parentheses split words
@@ -676,7 +684,7 @@ def parse_command(text, cwd, depth=0, found=None):
             found.lost_dir = found.lost_dir or cwd is None
         script, _ = nested_script(cmd)
         if script is not None and depth < MAX_DEPTH:
-            parse_command(script, cwd, depth + 1, found)
+            parse_command(script, cwd, depth + 1, found, plain=False)
         elif script is not None:
             found.opaque = True
     for words, redirects in simple_commands(tokenize(matched_text)):
@@ -685,9 +693,7 @@ def parse_command(text, cwd, depth=0, found=None):
         assigns, unwrapped = unwrap(words)
         cmd = Command(assigns, unwrapped, redirects, None)
         unmatched = dict(cmd.unmatched)
-        # tokenize() splits words at a carriage return and the shell does not, so
-        # with one in the text, what reads as --repo=o/r may be the end of a body.
-        if "\r" not in matched_text:
+        if plain:
             unmatched.update(cmd.address)
         if cmd.program in ("cd", "pushd", "popd"):
             unmatched.update((k, None) for k in range(1, len(unwrapped)))
@@ -1027,7 +1033,6 @@ GH_SWITCHES = {"-d", "--draft", "-i", "--include", "--paginate", "--silent", "--
 # Short options that take a value wherever gh_outbound()'s commands have them.
 GH_API_VALUE_LETTERS = "FfHqXpt"
 GH_TEXT_VALUE_LETTERS = "bFnRt"
-FD_VARIABLE = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")  # {fd}< is a redirect, not a word
 
 
 def gh_address(cmd):
@@ -1040,14 +1045,23 @@ def gh_address(cmd):
     A word that looks like an address is text when it is another option's value, as
     in --body --repo=o/r. gh's options are not modelled: an address counts only where
     no reading makes it a value, right after a word that cannot take the next one,
-    and before any word the shell builds, which can be empty or add options. Any
-    other address stays matched, so a misreading can only deny.
+    and before any word the shell builds, which can be empty or add options. Before
+    the subcommand, gh lets an option take the word after the subcommand, so any
+    option there but a plain -R or --repo leaves no address. Any other address stays
+    matched.
     """
     words = cmd.words
     group = 1
-    while words[group].startswith("-"):  # as gh_outbound() finds it
-        group += 1
+    if words[group].startswith("-"):
+        return {}
     api = words[group] == "api"
+    verb = group + 1
+    while not api and words[verb].startswith("-"):  # gh_outbound() found a verb
+        apart = words[verb] in ("-R", "--repo")
+        value = words[verb + 1] if apart else re.sub(r"\A(--repo=|-R=?)", "", words[verb])
+        if not REPO_ADDRESS.match(value):
+            return {}
+        verb += 2 if apart else 1
     letters = GH_API_VALUE_LETTERS if api else GH_TEXT_VALUE_LETTERS
     address = {}
     for i in range(group + 1, len(words)):
@@ -1066,7 +1080,8 @@ def gh_address(cmd):
                 found = REPO_ADDRESS.match(value)
                 if found:
                     address[at] = option_part + (found.group(1) or "") or None
-        if w == "--" or isinstance(w, Expands) or "$" in w or "`" in w or FD_VARIABLE.fullmatch(w):
+        # A { can open a brace group, or be a {fd}< redirect's.
+        if w == "--" or isinstance(w, Expands) or any(c in w for c in "$`{"):
             break
     return address
 
@@ -1405,7 +1420,9 @@ def decide(command, cwd):
     hits = [n for n, value in entries if value in haystack]
     if hits:
         which = f"line {hits[0]}" if len(hits) == 1 else "lines " + ", ".join(map(str, hits))
-        raise Deny(f"the text this command sends to GitHub matches private value list {which}.")
+        raise Deny(f"the text this command sends to GitHub matches private value list {which}. "
+                   "If only the repository it is addressed to matches, run gh by itself with the "
+                   "address first: gh pr create -R <owner>/<repo> ... or gh api repos/<owner>/<repo>/...")
     return None
 
 
