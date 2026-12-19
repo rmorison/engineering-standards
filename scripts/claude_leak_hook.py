@@ -964,7 +964,9 @@ def gh_outbound(cmd):
     if not args:
         return False, [], {}
     group, rest = args[0], args[1:]
-    while rest and rest[0].startswith("-"):  # gh issue -R o/r comment ...
+    # gh issue -R o/r comment ... gh api has no verb: its options can come first, as
+    # in gh api -f body=x repos/..., and are read below.
+    while group != "api" and rest and rest[0].startswith("-"):
         rest = rest[2:] if rest[0] in ("-R", "--repo") else rest[1:]
     verb = rest[0] if rest else ""
     base = len(cmd.words) - len(rest)
