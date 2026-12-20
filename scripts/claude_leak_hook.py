@@ -15,7 +15,10 @@ command still goes through the session's normal permission prompts.
      value list. Matching is literal and case-insensitive. Words that only name
      a file or a directory are not matched: the files gh sends, redirect
      targets, and cd, pushd and popd operands. gh sends a file's contents, which
-     are matched, never its path. A body file that does not exist yet, or that
+     are matched, never its path. Nor is the repository a gh write is addressed to:
+     the <owner>/<repo> of a gh api endpoint that starts repos/<owner>/<repo>, and
+     of -R or --repo (gh_address() says when). The rest of the endpoint, and the
+     same name anywhere else, are matched. A body file that does not exist yet, or that
      the same command writes, is denied, unless the command writes it only from
      a heredoc, whose text is part of the command. sed -i, gsed -i and perl -i
      count as writes, and an interpreter or a script run in the command counts
@@ -474,6 +477,7 @@ class Command:
         self.redirects = redirects
         self.cwd = cwd
         self.outbound, self.files, self.unmatched = gh_outbound(self)
+        self.address = gh_address(self) if self.outbound else {}
 
     @property
     def program(self):
@@ -620,15 +624,24 @@ def parse(text, cwd):
     return found.commands, found.words
 
 
-def parse_command(text, cwd, depth=0, found=None):
+def parse_command(text, cwd, depth=0, found=None, plain=True):
     """Returns a Parsed for a command string, descending into $(...), sh -c and eval.
 
     Words that only name a file or a directory are left out of found.words: the
     files an outbound gh command sends, cd, pushd and popd operands, and redirect
-    targets, which simple_commands() keeps apart. So are scripts this parses on
-    their own, whose words are added from that parse. Everything else is matched.
+    targets, which simple_commands() keeps apart. So is the repository a gh write is
+    addressed to (gh_address()), and so are scripts this parses on their own, whose
+    words are added from that parse. Everything else is matched.
+
+    The address is left out only where this reads the text as the shell does: in the
+    command itself, and in a $(...) in it (plain). It stays matched in backticks,
+    whose backslashes the shell reads first; in a script another program runs (a
+    shell's -c, eval, env -S, watch), where a word may be a body rather than a
+    script; and in text with a carriage return, where tokenize() splits words and
+    the shell does not.
     """
     found = found if found is not None else Parsed()
+    plain = plain and "\r" not in text
     text, bodies = strip_heredocs(text, found.heredocs)
     text, comments = strip_comments_and_continuations(text)
     found.stripped += bodies + comments
@@ -644,8 +657,8 @@ def parse_command(text, cwd, depth=0, found=None):
     if depth < MAX_DEPTH:
         spans = substitutions(text)
         found.unclosed = found.unclosed or not all(span[4] for span in spans)
-        for _, _, script, _, _ in spans:
-            parse_command(script, cwd, depth + 1, found)
+        for start, _, script, _, _ in spans:
+            parse_command(script, cwd, depth + 1, found, plain and text.startswith("$(", start))
         for start, end, _, quoted, _ in reversed(spans):
             cut = text[start] + "(...)" if text[start] in "<>" else "$()"
             cut = cut if quoted else f'"{cut}"'  # unquoted, the parentheses split words
@@ -671,7 +684,7 @@ def parse_command(text, cwd, depth=0, found=None):
             found.lost_dir = found.lost_dir or cwd is None
         script, _ = nested_script(cmd)
         if script is not None and depth < MAX_DEPTH:
-            parse_command(script, cwd, depth + 1, found)
+            parse_command(script, cwd, depth + 1, found, plain=False)
         elif script is not None:
             found.opaque = True
     for words, redirects in simple_commands(tokenize(matched_text)):
@@ -680,6 +693,8 @@ def parse_command(text, cwd, depth=0, found=None):
         assigns, unwrapped = unwrap(words)
         cmd = Command(assigns, unwrapped, redirects, None)
         unmatched = dict(cmd.unmatched)
+        if plain:
+            unmatched.update(cmd.address)
         if cmd.program in ("cd", "pushd", "popd"):
             unmatched.update((k, None) for k in range(1, len(unwrapped)))
         script, at = nested_script(cmd)
@@ -964,7 +979,9 @@ def gh_outbound(cmd):
     if not args:
         return False, [], {}
     group, rest = args[0], args[1:]
-    while rest and rest[0].startswith("-"):  # gh issue -R o/r comment ...
+    # gh issue -R o/r comment ... gh api has no verb: its options can come first, as
+    # in gh api -f body=x repos/..., and are read below.
+    while group != "api" and rest and rest[0].startswith("-"):
         rest = rest[2:] if rest[0] in ("-R", "--repo") else rest[1:]
     verb = rest[0] if rest else ""
     base = len(cmd.words) - len(rest)
@@ -1001,6 +1018,82 @@ def gh_outbound(cmd):
     files = ["-" if f in STDIN_PATHS else f for f in files]
     files = [f for f in (stdin if f == "-" else f for f in files) if f != HEREDOC_STDIN]
     return True, files, unmatched
+
+
+# A plain <owner>/<repo>: GitHub's own name characters and lengths, and never . or ..
+OWNER_REPO = r"[A-Za-z0-9][A-Za-z0-9_-]{0,38}/(?!\.{1,2}(?![A-Za-z0-9._-]))[A-Za-z0-9._-]{1,100}"
+ENDPOINT_ADDRESS = re.compile(r"(/?repos/)" + OWNER_REPO + r"(?=[/?]|\Z)")
+REPO_ADDRESS = re.compile(r"([A-Za-z0-9.:-]+/)?" + OWNER_REPO + r"\Z")  # [HOST/]OWNER/REPO
+# Options that take no value in any gh command gh_outbound() checks. --comment is
+# left out: it takes none in gh pr review, and one in gh pr close.
+GH_SWITCHES = {"-d", "--draft", "-i", "--include", "--paginate", "--silent", "--slurp", "--verbose",
+               "--fill", "--fill-first", "--fill-verbose", "--web", "--editor", "--approve",
+               "--request-changes", "--delete-branch", "--edit-last", "--prerelease",
+               "--generate-notes", "--verify-tag"}
+# Short options that take a value wherever gh_outbound()'s commands have them.
+GH_API_VALUE_LETTERS = "FfHqXpt"
+GH_TEXT_VALUE_LETTERS = "bFnRt"
+
+
+def gh_address(cmd):
+    """Returns the words of a gh write that hold the repository it is addressed to, as
+    {position in cmd.words: what of the word stays matched}. Where the text goes is
+    not text it publishes (#153). For gh api, that is the <owner>/<repo> of an
+    endpoint that starts repos/<owner>/<repo>; for the rest, of -R's or --repo's
+    value, whose host stays matched.
+
+    A word that looks like an address is text when it is another option's value, as
+    in --body --repo=o/r. gh's options are not modelled: an address counts only where
+    no reading makes it a value, right after a word that cannot take the next one,
+    and before any word the shell builds, which can be empty or add options. Before
+    the subcommand, gh lets an option take the word after the subcommand, so any
+    option there but a plain -R or --repo leaves no address. Any other address stays
+    matched.
+    """
+    words = cmd.words
+    group = 1
+    if words[group].startswith("-"):
+        return {}
+    api = words[group] == "api"
+    verb = group + 1
+    while not api and words[verb].startswith("-"):  # gh_outbound() found a verb
+        apart = words[verb] in ("-R", "--repo")
+        value = words[verb + 1] if apart else re.sub(r"\A(--repo=|-R=?)", "", words[verb])
+        if not REPO_ADDRESS.match(value):
+            return {}
+        verb += 2 if apart else 1
+    letters = GH_API_VALUE_LETTERS if api else GH_TEXT_VALUE_LETTERS
+    address = {}
+    for i in range(group + 1, len(words)):
+        w = words[i]
+        if i == group + 1 or takes_no_next(words[i - 1], letters):
+            if api:
+                found = ENDPOINT_ADDRESS.match(w)
+                if found:  # a glob or a variable after the address changes only the rest
+                    return {i: found.group(1) + w[found.end():]}
+            else:
+                at, option_part, value = i, "", ""
+                if w in ("-R", "--repo") and i + 1 < len(words):
+                    at, value = i + 1, words[i + 1]
+                elif attached := re.match(r"--repo=|-R=?", w):
+                    option_part, value = attached.group(), w[attached.end():]
+                found = REPO_ADDRESS.match(value)
+                if found:
+                    address[at] = option_part + (found.group(1) or "") or None
+        # A { can open a brace group, or be a {fd}< redirect's.
+        if w == "--" or isinstance(w, Expands) or any(c in w for c in "$`{"):
+            break
+    return address
+
+
+def takes_no_next(w, letters):
+    """Whether the word after w cannot be w's value: w is no option, an option that
+    holds its own value, or one known to take none."""
+    if w == "-" or not w.startswith("-") or w in GH_SWITCHES:
+        return True
+    if w.startswith("--"):
+        return "=" in w
+    return len(w) > 2 and w[1] in letters
 
 
 UNKNOWN_STDIN = "\ue001"  # a standard input the hook cannot follow, such as <&3 with fd 3 unknown
@@ -1327,7 +1420,9 @@ def decide(command, cwd):
     hits = [n for n, value in entries if value in haystack]
     if hits:
         which = f"line {hits[0]}" if len(hits) == 1 else "lines " + ", ".join(map(str, hits))
-        raise Deny(f"the text this command sends to GitHub matches private value list {which}.")
+        raise Deny(f"the text this command sends to GitHub matches private value list {which}. "
+                   "If only the repository it is addressed to matches, run gh by itself with the "
+                   "address first: gh pr create -R <owner>/<repo> ... or gh api repos/<owner>/<repo>/...")
     return None
 
 
